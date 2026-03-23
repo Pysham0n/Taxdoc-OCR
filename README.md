@@ -99,7 +99,7 @@ npm run dev
 ### Database
 ```bash
 docker run --name invoice-postgres -e POSTGRES_PASSWORD=pass -p 5432:5432 -d postgres:15-alpine
-# Init with ./yahia_db.sql
+# Init with ./db.sql
 ```
 
 ## API Reference
