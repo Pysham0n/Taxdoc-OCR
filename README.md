@@ -1,6 +1,6 @@
 # Taxdoc OCR
 
-Invoice-Analyzer-OCR is a production-ready full-stack application for automated processing of invoices and bank statements. It uses OCR and LLM technologies to extract structured data from documents, supporting French-Canadian formats with TPS/TVQ tax handling.
+Taxdoc-OCR is a production-ready full-stack application for automated processing of invoices and bank statements. It uses OCR and LLM technologies to extract structured data from documents, supporting French-Canadian formats with TPS/TVQ tax handling.
 
 ## Features
 
