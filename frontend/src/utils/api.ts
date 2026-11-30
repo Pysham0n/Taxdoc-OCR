@@ -107,11 +107,11 @@ export const api = {
       return response;
     },
 
-    resetPassword: async (email: string, newPassword: string) => {
-      const response = await fetch(`${API_BASE_URL}/auth/reset-password`, {
+    changePassword: async (email: string, currentPassword: string, newPassword: string) => {
+      const response = await fetch(`${API_BASE_URL}/auth/change-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, newPassword }),
+        body: JSON.stringify({ email, currentPassword, newPassword }),
       });
       return response;
     },

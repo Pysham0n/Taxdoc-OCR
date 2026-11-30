@@ -35,7 +35,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    command: sh -c "sleep 8 && uvicorn main:app --host 0.0.0.0 --port 8000"
+    command: sh -c "sleep 8 && uvicorn main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
     networks:
       - app-network
     restart: unless-stopped

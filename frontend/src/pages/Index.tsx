@@ -9,6 +9,7 @@ interface LoginPageProps {
 // Reset Password Component
 function ResetPasswordPage({ onBack }: { onBack: () => void }) {
   const [email, setEmail] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
@@ -18,7 +19,7 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
   const handleResetPassword = async () => {
     setError('');
 
-    if (!email || !newPassword || !confirmPassword) {
+    if (!email || !currentPassword || !newPassword || !confirmPassword) {
       setError('Veuillez remplir tous les champs');
       return;
     }
@@ -28,15 +29,15 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
       return;
     }
 
-    if (newPassword.length < 6) {
-      setError('Le mot de passe doit contenir au moins 6 caractères');
+    if (newPassword.length < 8) {
+      setError('Le mot de passe doit contenir au moins 8 caractères');
       return;
     }
 
     setIsLoading(true);
 
     try {
-      const response = await api.auth.resetPassword(email, newPassword);
+      const response = await api.auth.changePassword(email, currentPassword, newPassword);
 
       if (response.ok) {
         setSuccess(true);
@@ -49,7 +50,7 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
       }
     } catch (err) {
       console.error('Reset password error:', err);
-      setError('Erreur lors de la réinitialisation. Veuillez réessayer.');
+      setError('Erreur lors du changement de mot de passe. Veuillez réessayer.');
     } finally {
       setIsLoading(false);
     }
@@ -89,8 +90,10 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
             </button>
 
             <div className="text-center mb-8">
-              <h2 className="text-3xl font-bold text-gray-900 mb-2">Réinitialiser le mot de passe</h2>
-              <p className="text-gray-600">Créez un nouveau mot de passe pour votre compte</p>
+              <h2 className="text-3xl font-bold text-gray-900 mb-2">Changer le mot de passe</h2>
+              <p className="text-gray-600">
+                Mot de passe oublié ? <a href="mailto:contact@protaximpot.ca" className="text-orange-600 font-semibold hover:text-orange-700">Contactez-nous</a>
+              </p>
             </div>
 
             {success ? (
@@ -98,7 +101,7 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
                 <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
                   <CheckCircle className="w-8 h-8 text-green-600" />
                 </div>
-                <p className="text-lg font-semibold text-gray-900 mb-2">Mot de passe réinitialisé</p>
+                <p className="text-lg font-semibold text-gray-900 mb-2">Mot de passe modifié</p>
                 <p className="text-sm text-gray-600">Redirection vers la page de connexion...</p>
               </div>
             ) : (
@@ -129,6 +132,24 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
                     />
                   </div>
 
+                  {/* Current Password */}
+                  <div>
+                    <label htmlFor="current-password" className="block text-sm font-semibold text-gray-700 mb-2">
+                      Mot de passe actuel
+                    </label>
+                    <input
+                      id="current-password"
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      onKeyPress={handleKeyPress}
+                      className="w-full px-4 py-3.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent transition text-base"
+                      placeholder="Entrez votre mot de passe actuel"
+                      disabled={isLoading}
+                      autoComplete="current-password"
+                    />
+                  </div>
+
                   {/* New Password */}
                   <div>
                     <label htmlFor="new-password" className="block text-sm font-semibold text-gray-700 mb-2">
@@ -141,7 +162,7 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
                       onChange={(e) => setNewPassword(e.target.value)}
                       onKeyPress={handleKeyPress}
                       className="w-full px-4 py-3.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-transparent transition text-base"
-                      placeholder="Minimum 6 caractères"
+                      placeholder="Minimum 8 caractères"
                       disabled={isLoading}
                       autoComplete="new-password"
                     />
@@ -175,10 +196,10 @@ function ResetPasswordPage({ onBack }: { onBack: () => void }) {
                     {isLoading ? (
                       <>
                         <Loader2 className="w-5 h-5 animate-spin" />
-                        Réinitialisation...
+                        Modification...
                       </>
                     ) : (
-                      'Réinitialiser le mot de passe'
+                      'Changer le mot de passe'
                     )}
                   </button>
                 </div>
@@ -384,7 +405,7 @@ export default function IndexPage({ onLogin }: LoginPageProps) {
                     className="text-sm text-orange-600 hover:text-orange-700 font-semibold transition"
                     disabled={isLoading}
                   >
-                    Mot de passe oublié ?
+                    Changer mon mot de passe
                   </button>
                 </div>
 

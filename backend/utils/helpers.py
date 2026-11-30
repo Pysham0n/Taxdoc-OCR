@@ -43,8 +43,10 @@ def get_drive_service():
 
 def get_or_create_folder(service, name, parent_id=None):
     """Returns folder ID, creates folder if missing."""
+    # Escape user input (bank name) so it cannot alter the Drive query.
+    safe_name = name.replace("\\", "\\\\").replace("'", "\\'")
     query = (
-        f"name='{name}' and mimeType='application/vnd.google-apps.folder' "
+        f"name='{safe_name}' and mimeType='application/vnd.google-apps.folder' "
         f"and trashed=false"
     )
     if parent_id:

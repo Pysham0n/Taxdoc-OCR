@@ -1,357 +1,172 @@
-from fastapi import APIRouter, HTTPException, Depends, Request
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from pydantic import BaseModel, EmailStr, Field
-from passlib.context import CryptContext
-from datetime import datetime, timedelta
-from typing import Optional
-from jose import jwt
-from dotenv import load_dotenv
+"""JWT authentication."""
+import hashlib
+import hmac
 import logging
 import os
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
-logger = logging.getLogger(__name__)
+import bcrypt
+import jwt
+from dotenv import load_dotenv
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field, field_validator
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
-# Router
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
+if len(SECRET_KEY) < 32:
+    raise RuntimeError("JWT_SECRET_KEY must be set to at least 32 characters (e.g. `openssl rand -hex 32`)")
+
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE = timedelta(hours=24)
+MIN_PASSWORD_LENGTH = 8
+BAD_CREDENTIALS = "Email ou mot de passe incorrect"
+# Compared against when the user doesn't exist, so response time doesn't reveal which emails are registered.
+_DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt()).decode()
+
+# Shared with main.py. Behind nginx, uvicorn runs with --proxy-headers so the
+# client IP (not the proxy's) is the key.
+limiter = Limiter(key_func=get_remote_address, default_limits=["100/hour"])
+
 auth_router = APIRouter(prefix="/api/auth", tags=["Authentication"])
-
-# Security
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer()
 
-# JWT Configuration
-SECRET_KEY = os.getenv("JWT_SECRET_KEY")
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
-
-# Pydantic Models
 class LoginRequest(BaseModel):
-    """Login request model"""
-    email: str = Field(..., description="User email or username")
-    password: str = Field(..., min_length=6, description="User password")
+    email: str = Field(..., min_length=1, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
-class ResetPasswordRequest(BaseModel):
-    """Reset password request model"""
-    email: EmailStr = Field(..., description="User email")
-    newPassword: str = Field(..., min_length=6, alias="newPassword", description="New password")
+class ChangePasswordRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=254)
+    currentPassword: str = Field(..., min_length=1, max_length=128)
+    newPassword: str
+
+    @field_validator("newPassword")
+    @classmethod
+    def _strength(cls, v: str) -> str:
+        if len(v) < MIN_PASSWORD_LENGTH:
+            raise ValueError(f"Le mot de passe doit contenir au moins {MIN_PASSWORD_LENGTH} caractères")
+        if len(v.encode()) > 72:  # bcrypt ignores bytes beyond 72
+            raise ValueError("Le mot de passe est trop long (72 octets maximum)")
+        return v
 
 
 class TokenResponse(BaseModel):
-    """Token response model"""
     access_token: str
     token_type: str = "bearer"
     expires_in: int
 
 
 class UserResponse(BaseModel):
-    """User response model"""
     email: str
     name: Optional[str] = None
     role: str = "user"
 
 
-# Helper Functions
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash"""
-    return pwd_context.verify(plain_password, hashed_password)
+# ---------------------------------------------------------------- helpers
 
-
-def get_password_hash(password: str) -> str:
-    """Hash a password"""
-    return pwd_context.hash(password)
-
-
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """
-    Create JWT access token
-    
-    Args:
-        data: Data to encode in token
-        expires_delta: Token expiration time
-        
-    Returns:
-        Encoded JWT token
-    """
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
-
-
-def decode_token(token: str) -> dict:
-    """
-    Decode and verify JWT token
-    
-    Args:
-        token: JWT token to decode
-        
-    Returns:
-        Decoded token data
-        
-    Raises:
-        HTTPException: If token is invalid or expired
-    """
+def verify_password(password: str, hashed: str) -> bool:
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(
-            status_code=401,
-            detail="Token expiré"
-        )
-    except jwt.JWTError:
-        raise HTTPException(
-            status_code=401,
-            detail="Token invalide"
-        )
-
-
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security)
-) -> dict:
-    """
-    Get current authenticated user from token
-    
-    Args:
-        credentials: HTTP Bearer credentials
-        
-    Returns:
-        User data from token
-    """
-    token = credentials.credentials
-    payload = decode_token(token)
-    
-    email = payload.get("sub")
-    if email is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Token invalide"
-        )
-    
-    return {"email": email, "role": payload.get("role", "user")}
-
-
-# Database Helper (Replace with your actual database logic)
-async def get_user_from_db(email: str, db_manager) -> Optional[dict]:
-    """
-    Get user from database
-    
-    Args:
-        email: User email
-        db_manager: Database manager instance
-        
-    Returns:
-        User dict or None
-    """
-    try:
-        async with db_manager.get_connection() as conn:
-            query = "SELECT email, password_hash, name, role FROM users WHERE email = $1"
-            user = await conn.fetchrow(query, email)
-            
-            if user:
-                return dict(user)
-            return None
-            
-    except Exception as e:
-        logger.error(f"Error fetching user from database: {e}")
-        return None
-
-
-async def update_user_password(email: str, new_password_hash: str, db_manager) -> bool:
-    """
-    Update user password in database
-    
-    Args:
-        email: User email
-        new_password_hash: New hashed password
-        db_manager: Database manager instance
-        
-    Returns:
-        True if successful, False otherwise
-    """
-    try:
-        async with db_manager.get_connection() as conn:
-            query = """
-            UPDATE users 
-            SET password_hash = $1, updated_at = NOW() 
-            WHERE email = $2
-            RETURNING email
-            """
-            result = await conn.fetchrow(query, new_password_hash, email)
-            return result is not None
-            
-    except Exception as e:
-        logger.error(f"Error updating user password: {e}")
+        return bcrypt.checkpw(password.encode()[:72], hashed.encode())
+    except ValueError:  # malformed stored hash
         return False
 
 
-# API Endpoints
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+
+
+def _password_fingerprint(password_hash: str) -> str:
+    return hmac.new(SECRET_KEY.encode(), password_hash.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def create_access_token(user: dict) -> str:
+    now = datetime.now(timezone.utc)
+    claims = {
+        "sub": user["email"],
+        "pv": _password_fingerprint(user["password_hash"]),
+        "iat": now,
+        "exp": now + ACCESS_TOKEN_EXPIRE,
+    }
+    return jwt.encode(claims, SECRET_KEY, algorithm=ALGORITHM)
+
+
+async def get_user_from_db(email: str, db) -> Optional[dict]:
+    async with db.get_connection() as conn:
+        row = await conn.fetchrow(
+            "SELECT email, password_hash, name, role FROM users WHERE email = $1", email.strip().lower()
+        )
+    return dict(row) if row else None
+
+
+async def authenticate(email: str, password: str, db) -> dict:
+    user = await get_user_from_db(email, db)
+    if not verify_password(password, user["password_hash"] if user else _DUMMY_HASH) or not user:
+        logger.warning("Failed authentication for %s", email)
+        raise HTTPException(401, BAD_CREDENTIALS)
+    return user
+
+
+async def get_current_user(
+    request: Request, credentials: HTTPAuthorizationCredentials = Depends(security)
+) -> dict:
+    try:
+        payload = jwt.decode(
+            credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["sub", "exp", "pv"]}
+        )
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(401, "Token expiré")
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Token invalide")
+
+    user = await get_user_from_db(payload["sub"], request.app.state.db)
+    if not user or not hmac.compare_digest(payload["pv"], _password_fingerprint(user["password_hash"])):
+        raise HTTPException(401, "Session expirée, veuillez vous reconnecter")
+    return {"email": user["email"], "name": user.get("name"), "role": user.get("role") or "user"}
+
+
+# ---------------------------------------------------------------- endpoints -------------------------------------
+
 @auth_router.post("/login", response_model=TokenResponse)
-async def login(request: Request, login_data: LoginRequest):
-    """
-    Login endpoint
-    
-    Authenticates user and returns JWT token
-    """
-    try:
-        db_manager = request.app.state.db
-        
-        # Get user from database
-        user = await get_user_from_db(login_data.email.lower(), db_manager)
-        
-        # For development: allow admin/admin
-        if login_data.email == "admin" and login_data.password == "admin":
-            logger.info(f"Admin login successful (dev mode)")
-            
-            access_token = create_access_token(
-                data={"sub": "admin", "role": "admin"}
-            )
-            
-            return TokenResponse(
-                access_token=access_token,
-                token_type="bearer",
-                expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60
-            )
-        
-        # Verify user exists and password is correct
-        if not user or not verify_password(login_data.password, user.get("password_hash", "")):
-            logger.warning(f"Failed login attempt for email: {login_data.email}")
-            raise HTTPException(
-                status_code=401,
-                detail="Email ou mot de passe incorrect"
-            )
-        
-        # Create access token
-        access_token = create_access_token(
-            data={
-                "sub": user["email"],
-                "role": user.get("role", "user")
-            }
-        )
-        
-        logger.info(f"Successful login for user: {user['email']}")
-        
-        return TokenResponse(
-            access_token=access_token,
-            token_type="bearer",
-            expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60
-        )
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Login error: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail="Erreur lors de la connexion"
-        )
+@limiter.limit("5/minute")
+async def login(request: Request, body: LoginRequest):
+    user = await authenticate(body.email, body.password, request.app.state.db)
+    logger.info("Login: %s", user["email"])
+    return TokenResponse(
+        access_token=create_access_token(user), expires_in=int(ACCESS_TOKEN_EXPIRE.total_seconds())
+    )
 
 
-@auth_router.post("/reset-password")
-async def reset_password(request: Request, reset_data: ResetPasswordRequest):
-    """
-    Reset password endpoint
-    
-    Resets user password after validation
-    """
-    try:
-        db_manager = request.app.state.db
-        
-        # Check if user exists
-        user = await get_user_from_db(reset_data.email.lower(), db_manager)
-        
-        if not user:
-            logger.warning(f"Password reset attempt for non-existent email: {reset_data.email}")
-            raise HTTPException(
-                status_code=404,
-                detail="Adresse e-mail introuvable"
-            )
-        
-        # Hash new password
-        new_password_hash = get_password_hash(reset_data.newPassword)
-        
-        # Update password in database
-        success = await update_user_password(
-            reset_data.email.lower(),
-            new_password_hash,
-            db_manager
+@auth_router.post("/change-password")
+@limiter.limit("5/minute")
+async def change_password(request: Request, body: ChangePasswordRequest):
+    """Requires the current password. Revokes all existing sessions of the user."""
+    db = request.app.state.db
+    user = await authenticate(body.email, body.currentPassword, db)
+    if body.newPassword == body.currentPassword:
+        raise HTTPException(400, "Le nouveau mot de passe doit être différent de l'actuel")
+
+    async with db.get_connection() as conn:
+        await conn.execute(
+            "UPDATE users SET password_hash = $1, updated_at = NOW() WHERE email = $2",
+            hash_password(body.newPassword), user["email"],
         )
-        
-        if not success:
-            raise HTTPException(
-                status_code=500,
-                detail="Erreur lors de la réinitialisation du mot de passe"
-            )
-        
-        logger.info(f"Password reset successful for user: {reset_data.email}")
-        
-        return {
-            "message": "Mot de passe réinitialisé avec succès",
-            "email": reset_data.email
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Password reset error: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail="Erreur lors de la réinitialisation du mot de passe"
-        )
+    logger.info("Password changed: %s", user["email"])
+    return {"message": "Mot de passe modifié avec succès"}
 
 
 @auth_router.get("/me", response_model=UserResponse)
-async def get_current_user_info(
-    request: Request,
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Get current user information
-    
-    Requires valid JWT token
-    """
-    try:
-        db_manager = request.app.state.db
-        
-        # Get full user info from database
-        user = await get_user_from_db(current_user["email"], db_manager)
-        
-        if not user:
-            raise HTTPException(
-                status_code=404,
-                detail="Utilisateur introuvable"
-            )
-        
-        return UserResponse(
-            email=user["email"],
-            name=user.get("name"),
-            role=user.get("role", "user")
-        )
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting user info: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail="Erreur lors de la récupération des informations"
-        )
+async def me(user: dict = Depends(get_current_user)):
+    return UserResponse(**user)
 
 
 @auth_router.post("/logout")
-async def logout(current_user: dict = Depends(get_current_user)):
-    """
-    Logout endpoint
-    
-    Currently just validates token. In production, you might want to blacklist tokens.
-    """
-    logger.info(f"User logged out: {current_user['email']}")
+async def logout(user: dict = Depends(get_current_user)):
+    # Tokens are stateless; the client discards it. Changing the password revokes all tokens.
     return {"message": "Déconnexion réussie"}
