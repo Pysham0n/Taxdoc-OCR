@@ -1,13 +1,15 @@
 # Taxdoc OCR
 
-Taxdoc-OCR is a production-ready full-stack application for automated processing of invoices and bank statements. It uses OCR and LLM technologies to extract structured data from documents, supporting French-Canadian formats with TPS/TVQ tax handling.
+Taxdoc-OCR is an example template **FASTAPI** application for automated processing of invoices and bank statements. It uses OCR and LLM technologies to extract structured data from documents, supporting French-Canadian formats with TPS/TVQ tax handling.
 
 ## Features
 
-- Multi-format support: PDF, PNG, JPG/JPEG for invoices; native PDF for bank statements
-- OCR + LLM extraction: Tesseract OCR combined with Google Gemini for high-accuracy field extraction
-- Real-time processing: Server-Sent Events (SSE) with progress tracking and batch processing (10 pages/batch)
-- Confidence scoring: Each extracted field includes confidence percentage for review
+- Multi-format support: PDF, PNG, JPG/JPEG for invoices; native or scanned PDF for bank statements
+- OCR + LLM extraction: Mistral OCR (`mistral-ocr-latest`) + an OpenRouter LLM via LangChain (default `mistralai/mistral-large-4-0`) with structured output
+- Bank statements: [pdf-inspector](https://github.com/firecrawl/pdf-inspector) for fast native table detection, Mistral OCR only for pages that need it
+- Monitoring: LangSmith tracing of every OCR call, LLM call and pipeline run
+- Real-time processing: Server-Sent Events (SSE) with progress tracking and bounded concurrency
+- Confidence scoring: per-field confidence, capped by Mistral OCR page confidence and lowered when sous-total + taxes ≠ total
 - Editable results: Inline editing of extracted data before saving
 - Bank statement workflow: PDF → Excel table extraction → download/edit → Google Drive upload
 - Invoice workflow: Multi-page PDF conversion to PNG → batch OCR/LLM → database save
@@ -26,7 +28,7 @@ Taxdoc-OCR is a production-ready full-stack application for automated processing
 5. **Save**: Batch database insertion linked to authenticated user
 
 ### Bank Statement Workflow
-1. **Upload**: Single PDF (native format required, no scans)
+1. **Upload**: Single PDF (native or scanned)
 2. **Analyze**: AI-enhanced table extraction with page-by-page progress
 3. **Download**: Auto-generated Excel file with extracted tables
 4. **Edit**: Modify Excel locally if needed
@@ -36,11 +38,12 @@ Taxdoc-OCR is a production-ready full-stack application for automated processing
 
 | Component | Technology |
 |-----------|------------|
-| Backend | FastAPI 0.104+, Python 3.10+ |
+| Backend | FastAPI, Python 3.12 |
 | Frontend | React 18+, Vite, Tailwind CSS, shadcn/ui |
-| OCR | Tesseract + OpenCV/Pillow preprocessing |
-| LLM | Google Generative AI (Gemini) |
-| PDF | PyMuPDF, Camelot-py, pdf2image |
+| OCR | Mistral OCR + OpenCV/Pillow preprocessing (orientation, deskew, resize, contrast) |
+| LLM | OpenRouter via LangChain (`langchain-openrouter`), structured output |
+| Monitoring | LangSmith |
+| PDF | pdf-inspector, openpyxl |
 | Database | PostgreSQL 15+ (asyncpg) |
 | Auth | JWT (python-jose), bcrypt |
 | Deployment | Docker Compose, Nginx, Certbot |
@@ -60,7 +63,10 @@ cp .env.example .env                  # Database creds
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=your_secure_password
 POSTGRES_DB=invoice_analyzer
-GEMINI_API_KEY=your_gemini_key
+OPENROUTER_API_KEY=your_openrouter_key
+MISTRAL_API_KEY=your_mistral_key
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=your_langsmith_key
 ENVIRONMENT=production
 ```
 
@@ -110,7 +116,7 @@ All endpoints return JSON or SSE streams. Auth via `Authorization: Bearer <token
 ```
 GET /health
 ```
-Response: `{ "status": "healthy", "database": "connected", "services": {...} }`
+Response: `{ "status": "healthy", "database": "connected", "version": "3.0.0" }`
 
 ### Analyze Invoices (SSE)
 ```
@@ -162,7 +168,7 @@ Content-Type: multipart/form-data
 ## Production Deployment
 
 1. **Domain & SSL**: Update `nginx.conf`, mount SSL volumes
-2. **Environment**: Set all `.env` vars (DB creds, GEMINI_API_KEY required)
+2. **Environment**: Set all `.env` vars (DB creds, OPENROUTER_API_KEY and MISTRAL_API_KEY required)
 3. **Scaling**: Multiple `app` replicas behind Nginx
 4. **Monitoring**: Check `/health`, logs in `app.log`
 5. **Backup**: PostgreSQL volume + Google Drive organization
@@ -175,24 +181,29 @@ docker compose -f docker-compose.prod.yml up --build -d
 
 | Variable | Required | Description | Default |
 |----------|----------|-------------|---------|
-| GEMINI_API_KEY | Yes | Google Gemini API key | - |
+| OPENROUTER_API_KEY | Yes | OpenRouter API key | - |
+| LLM_MODEL | No | OpenRouter model id | mistralai/mistral-large-4-0 |
+| MISTRAL_API_KEY | Yes | Mistral API key (OCR) | - |
+| OCR_MODEL | No | Mistral OCR model | mistral-ocr-latest |
+| LANGSMITH_TRACING / LANGSMITH_API_KEY / LANGSMITH_PROJECT | No | LangSmith monitoring | off |
+| CORS_ORIGINS | No | Comma-separated allowed origins | http://localhost:8080 |
+| MAX_PDF_PAGES | No | Max bank statement pages | 20 |
 | POSTGRES_* | Yes | Database connection | - |
+| JWT_SECRET_KEY | Yes | ≥32 chars (`openssl rand -hex 32`); app refuses to start otherwise | - |
 | ENVIRONMENT | No | dev/production | dev |
-| MAX_FILE_SIZE | No | Max upload size (bytes) | 15MB |
 
 ## Testing
 
 1. **Health**: `curl http://localhost/health`
 2. **Sample Invoice**: Upload PNG invoice image
-3. **Bank PDF**: Test native PDF (no scans)
+3. **Bank PDF**: Test a native PDF, then a scanned one (routed to Mistral OCR)
 4. **SSE**: Watch browser Network tab for `text/event-stream`
 
 ## Troubleshooting
 
-- **Tesseract errors**: Install `tesseract-ocr-fra` (French langpack)
-- **PDF scanned**: Use `/api/analyze-invoices` (images only)
+- **Traces**: Open the LangSmith project to inspect each OCR/LLM call, latency and tokens
 - **Rate limit**: 3/min for analysis, 10/min saves
-- **Gemini quota**: Check Google AI Studio usage
+- **Quota**: Check OpenRouter and Mistral console usage
 
 ## License
 
